@@ -10,11 +10,12 @@ use support\Container;
 use support\Context;
 use support\Log;
 use Thb\Rabbitmq\Consumer as BaseConsumer;
+use Thb\Rabbitmq\SafeCoroutineClient;
 use Workerman\RabbitMQ\Client as RabbitmqClient;
 
 /**
  * 扫描消费者目录，订阅 RabbitMQ 队列
- * 使用 workerman/rabbitmq CoroutineClient：非阻塞 onReadable，需 Fiber 事件循环
+ * 使用 SafeCoroutineClient（非阻塞 onReadable，需 Fiber；停服安全析构）
  * 消费者类须继承 Thb\Rabbitmq\Consumer 并实现 consume
  */
 class Consumer
@@ -108,8 +109,8 @@ class Consumer
         // CoroutineClient 写缓冲出让间隔（毫秒），仅 Fiber/Swoole/Swow 下生效
         $options['interval'] = $options['interval'] ?? [10, 100];
 
-        // 非阻塞：注册 Workerman onReadable，不再死循环 stream_select
-        $client = RabbitmqClient::factory($options)->connect();
+        // 非阻塞 + 停服安全析构（勿用默认 CoroutineClient，其 __destruct 会 Fatal）
+        $client = RabbitmqClient::factory($options, null, SafeCoroutineClient::class)->connect();
         $this->client = $client;
         $channel = $client->channel();
         $channel->qos(0, $this->prefetch);
@@ -137,15 +138,5 @@ class Consumer
             }, $fullQueue);
         }
         $client->run();
-    }
-
-    public function onWorkerStop(): void
-    {
-        try {
-            $this->client?->disconnect();
-        } catch (\Throwable) {
-            // 停止阶段忽略断开异常
-        }
-        $this->client = null;
     }
 }

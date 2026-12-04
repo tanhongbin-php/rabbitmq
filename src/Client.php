@@ -139,7 +139,18 @@ class Client
         }
         try {
             if (!empty(static::$clients[$name])) {
-                static::$clients[$name]->disconnect();
+                $c = static::$clients[$name];
+                if ($c->isConnected()) {
+                    $ret = $c->disconnect();
+                    // 未处理的 Promise rejection 会在析构时变成 Fatal
+                    if ($ret instanceof \React\Promise\PromiseInterface) {
+                        if (method_exists($ret, 'done')) {
+                            $ret->done(static fn () => null, static fn () => null);
+                        } else {
+                            $ret->then(static fn () => null, static fn () => null);
+                        }
+                    }
+                }
             }
         } catch (\Throwable $e) {
         }
