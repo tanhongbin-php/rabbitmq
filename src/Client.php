@@ -3,10 +3,8 @@ declare(strict_types=1);
 
 namespace Thb\Rabbitmq;
 
-use Bunny\Client as BunnyClient;
-
 /**
- * RabbitMQ 入队客户端（同步 Bunny，避免 CoroutineClient 写缓冲 sleep）
+ * RabbitMQ 入队客户端（同步 SafeBunnyClient，避免 CoroutineClient 写缓冲 sleep）
  *
  * 用法：
  *   Client::send('fast_queue', ['id' => 1]);
@@ -15,7 +13,7 @@ use Bunny\Client as BunnyClient;
  */
 class Client
 {
-    /** @var array<string, BunnyClient|null> */
+    /** @var array<string, SafeBunnyClient|null> */
     protected static array $clients = [];
 
     /** @var array<string, mixed> */
@@ -119,8 +117,10 @@ class Client
             if ($config === []) {
                 throw new \RuntimeException("RabbitMQ connection [{$name}] not found");
             }
-            // 入队用同步 Bunny：无 Timer::sleep，本地 broker 通常亚毫秒～几毫秒
-            static::$clients[$name] = (new BunnyClient($config))->connect();
+            // 入队用 SafeBunnyClient：停服析构不写已断 socket，避免 Fatal
+            $options = $config;
+            unset($options['prefix']);
+            static::$clients[$name] = (new SafeBunnyClient($options))->connect();
         }
         if (empty(static::$channels[$name])) {
             static::$channels[$name] = static::$clients[$name]->channel();
@@ -131,30 +131,13 @@ class Client
     protected function reset(): void
     {
         $name = $this->connection;
-        try {
-            if (!empty(static::$channels[$name])) {
-                static::$channels[$name]->close();
-            }
-        } catch (\Throwable $e) {
-        }
+        static::$channels[$name] = null;
         try {
             if (!empty(static::$clients[$name])) {
-                $c = static::$clients[$name];
-                if ($c->isConnected()) {
-                    $ret = $c->disconnect();
-                    // 未处理的 Promise rejection 会在析构时变成 Fatal
-                    if ($ret instanceof \React\Promise\PromiseInterface) {
-                        if (method_exists($ret, 'done')) {
-                            $ret->done(static fn () => null, static fn () => null);
-                        } else {
-                            $ret->then(static fn () => null, static fn () => null);
-                        }
-                    }
-                }
+                static::$clients[$name]->silentShutdown();
             }
         } catch (\Throwable $e) {
         }
-        static::$channels[$name] = null;
         static::$clients[$name] = null;
         // channel 重建后需重新 declare
         unset(static::$declared[$name]);
